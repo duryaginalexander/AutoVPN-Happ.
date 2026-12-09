@@ -18,13 +18,16 @@ import android.os.Looper
 
 class MonitorService : Service() {
     private val handler = Handler(Looper.getMainLooper())
-    private val targetPackages = setOf(
+    private val defaultTargetPackages = setOf(
         "com.openai.chatgpt",
         "com.google.android.youtube",
         "com.google.android.apps.bard",
         "org.telegram.messenger",
         "com.instagram.android"
     )
+
+    private fun targetPackages(): Set<String> =
+        prefs.getStringSet("target_packages", null)?.toSet() ?: defaultTargetPackages
     private val neutralPackages = setOf("ru.terminator.autovpnhapp", "com.happproxy", "com.android.systemui")
     private val prefs by lazy { getSharedPreferences("autovpn_state", Context.MODE_PRIVATE) }
     private var foregroundPackage: String? = null
@@ -84,7 +87,7 @@ class MonitorService : Service() {
             val managedVpn = prefs.getBoolean("managed_vpn", false)
 
             when {
-                current in targetPackages -> {
+                current in targetPackages() -> {
                     stopAt = 0L
                     if (!vpnActive && now - lastToggleAt >= 8_000L) {
                         sendHappToggle()
