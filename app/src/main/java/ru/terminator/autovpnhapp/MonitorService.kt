@@ -107,8 +107,9 @@ class MonitorService : Service() {
                     }
                 }
             }
-        } catch (_: Exception) {
-            updateNotification("Не удалось прочитать статистику приложений")
+        } catch (e: Exception) {
+            val detail = (e.message ?: "без описания").take(100)
+            updateNotification("Ошибка статистики: ${e.javaClass.simpleName}: $detail")
         }
     }
 
