@@ -107,7 +107,7 @@ class MonitorService : Service() {
                         stopAt = 0L
                         updateNotification(if (managedVpn) "Автоматическое отключение запрошено" else "Нет целевых приложений; ручной VPN не трогаем")
                     } else {
-                        updateNotification("Нет целевых приложений; проверка через 15 секунд")
+                        updateNotification("Нет целевых приложений; активно: ${current ?: "неизвестно"}; проверка через 15 секунд")
                     }
                 }
             }
