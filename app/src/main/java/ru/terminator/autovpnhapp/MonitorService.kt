@@ -26,9 +26,11 @@ class MonitorService : Service() {
         "com.instagram.android"
     )
     private val neutralPackages = setOf("ru.terminator.autovpnhapp", "com.happproxy", "com.android.systemui")
+    private val prefs by lazy { getSharedPreferences("autovpn_state", Context.MODE_PRIVATE) }
     private var foregroundPackage: String? = null
     private var lastEventTime = 0L
     private var stopAt = 0L
+    private var lastToggleAt = 0L
     private val stopDelayMs = 60_000L
     private val channelId = "autovpn_monitor"
 
@@ -71,21 +73,37 @@ class MonitorService : Service() {
             }
 
             val current = foregroundPackage
+            val vpnActive = isVpnActive()
+            val managedVpn = prefs.getBoolean("managed_vpn", false)
+
             when {
                 current in targetPackages -> {
                     stopAt = 0L
-                    if (!isVpnActive()) sendHappToggle()
-                    updateNotification("VPN требуется: ${label(current!!)}")
+                    if (!vpnActive && now - lastToggleAt >= 8_000L) {
+                        sendHappToggle()
+                        prefs.edit().putBoolean("managed_vpn", true).apply()
+                        lastToggleAt = now
+                    }
+                    updateNotification("Целевое приложение: ${label(current!!)}")
                 }
                 current in neutralPackages -> Unit
                 else -> {
                     if (stopAt == 0L) stopAt = now + stopDelayMs
                     if (now >= stopAt) {
-                        if (isVpnActive()) sendHappToggle()
+                        // Выключаем только VPN, который включило это приложение.
+                        // Если VPN был включён вручную, managed_vpn остаётся false.
+                        if (managedVpn && vpnActive && now - lastToggleAt >= 8_000L) {
+                            sendHappToggle()
+                            prefs.edit().putBoolean("managed_vpn", false).apply()
+                            lastToggleAt = now
+                        } else if (managedVpn && !vpnActive) {
+                            // Пользователь сам выключил VPN — больше не считаем его нашим.
+                            prefs.edit().putBoolean("managed_vpn", false).apply()
+                        }
                         stopAt = 0L
-                        updateNotification("Нет целевых приложений")
+                        updateNotification(if (managedVpn) "Автоматическое отключение запрошено" else "Нет целевых приложений; ручной VPN не трогаем")
                     } else {
-                        updateNotification("Отключение VPN через 60 секунд")
+                        updateNotification("Нет целевых приложений; проверка через 60 секунд")
                     }
                 }
             }
