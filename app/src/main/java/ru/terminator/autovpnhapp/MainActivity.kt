@@ -118,7 +118,7 @@ class MainActivity : Activity() {
         window.navigationBarColor = Color.rgb(17, 24, 39)
         val page = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+            gravity = Gravity.CENTER
             setBackgroundColor(Color.rgb(17, 24, 39))
             setPadding(dp(20), dp(24), dp(20), dp(20))
         }
