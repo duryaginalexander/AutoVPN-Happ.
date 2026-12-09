@@ -19,23 +19,41 @@ class MainActivity : Activity() {
     private val notificationRequestCode = 701
 
     private fun hasUsageAccess(): Boolean {
-        val ops = getSystemService(Context.APP_OPS_SERVICE) as AppOpsManager
-        return ops.checkOpNoThrow(
-            AppOpsManager.OPSTR_GET_USAGE_STATS,
-            android.os.Process.myUid(),
-            packageName
-        ) == AppOpsManager.MODE_ALLOWED
+        return try {
+            val ops = getSystemService(Context.APP_OPS_SERVICE) as AppOpsManager
+            ops.checkOpNoThrow(
+                AppOpsManager.OPSTR_GET_USAGE_STATS,
+                android.os.Process.myUid(),
+                packageName
+            ) == AppOpsManager.MODE_ALLOWED
+        } catch (_: SecurityException) {
+            false
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun openUsageAccessSettings() {
+        try {
+            startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))
+        } catch (_: Exception) {
+            status.text = "Не удалось открыть настройки. Открой: Настройки → Приложения → Специальный доступ → Доступ к данным об использовании."
+        }
     }
 
     private fun startMonitoring() {
         if (!hasUsageAccess()) {
-            status.text = "Сначала разреши доступ к статистике приложений."
-            startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))
+            status.text = "Нет разрешения. Включи «Разрешить доступ к статистике использования» для AutoVPN Happ, вернись сюда и запусти мониторинг."
+            openUsageAccessSettings()
             return
         }
-        val service = Intent(this, MonitorService::class.java)
-        if (Build.VERSION.SDK_INT >= 26) startForegroundService(service) else startService(service)
-        status.text = "Команда запуска отправлена. Проверь уведомление AutoVPN Happ."
+        try {
+            val service = Intent(this, MonitorService::class.java)
+            if (Build.VERSION.SDK_INT >= 26) startForegroundService(service) else startService(service)
+            status.text = "Мониторинг запускается. Проверь уведомление AutoVPN Happ."
+        } catch (e: SecurityException) {
+            status.text = "Android запретил запуск службы: ${e.message ?: "SecurityException"}"
+        }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -47,7 +65,7 @@ class MainActivity : Activity() {
             setPadding(32, 32, 32, 32)
         }
         layout.addView(TextView(this).apply {
-            text = "AutoVPN Happ\n\nАвтоматически управляет VPN Happ для ChatGPT, YouTube, Gemini, Telegram и Instagram.\n\nРаботает по приложению на переднем плане. Фоновую активность других приложений не отслеживает."
+            text = "AutoVPN Happ\n\nАвтоматически управляет VPN Happ для ChatGPT, YouTube, Gemini, Telegram и Instagram.\n\nРаботает по приложению на переднем плане. Фоновую активность других приложений не отслеживает.\n\nДля работы требуется специальное разрешение Android: доступ к статистике использования."
             textSize = 18f
         })
         status = TextView(this).apply {
@@ -57,8 +75,8 @@ class MainActivity : Activity() {
         }
         layout.addView(status)
         layout.addView(Button(this).apply {
-            text = "1. Разрешить доступ к статистике"
-            setOnClickListener { startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)) }
+            text = "1. Открыть разрешение статистики"
+            setOnClickListener { openUsageAccessSettings() }
         })
         layout.addView(Button(this).apply {
             text = "2. Запустить мониторинг"
@@ -80,6 +98,17 @@ class MainActivity : Activity() {
             }
         })
         setContentView(layout)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (::status.isInitialized) {
+            status.text = if (hasUsageAccess()) {
+                "Доступ к статистике: разрешён. Можно запускать мониторинг."
+            } else {
+                "Доступ к статистике: НЕ разрешён. Нажми кнопку 1 и включи разрешение для AutoVPN Happ."
+            }
+        }
     }
 
     override fun onRequestPermissionsResult(
