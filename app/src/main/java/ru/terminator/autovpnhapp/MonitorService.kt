@@ -31,13 +31,15 @@ class MonitorService : Service() {
     private var lastEventTime = 0L
     private var stopAt = 0L
     private var lastToggleAt = 0L
+    private var permissionBlocked = false
     private val stopDelayMs = 60_000L
     private val channelId = "autovpn_monitor"
 
     private val loop = object : Runnable {
         override fun run() {
+            if (permissionBlocked) return
             scan()
-            handler.postDelayed(this, 1500L)
+            if (!permissionBlocked) handler.postDelayed(this, 1500L)
         }
     }
 
@@ -48,7 +50,12 @@ class MonitorService : Service() {
         handler.post(loop)
     }
 
-    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int = START_STICKY
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        permissionBlocked = false
+        handler.removeCallbacks(loop)
+        handler.post(loop)
+        return START_STICKY
+    }
 
     private fun scan() {
         try {
@@ -90,14 +97,11 @@ class MonitorService : Service() {
                 else -> {
                     if (stopAt == 0L) stopAt = now + stopDelayMs
                     if (now >= stopAt) {
-                        // Выключаем только VPN, который включило это приложение.
-                        // Если VPN был включён вручную, managed_vpn остаётся false.
                         if (managedVpn && vpnActive && now - lastToggleAt >= 8_000L) {
                             sendHappToggle()
                             prefs.edit().putBoolean("managed_vpn", false).apply()
                             lastToggleAt = now
                         } else if (managedVpn && !vpnActive) {
-                            // Пользователь сам выключил VPN — больше не считаем его нашим.
                             prefs.edit().putBoolean("managed_vpn", false).apply()
                         }
                         stopAt = 0L
@@ -107,6 +111,9 @@ class MonitorService : Service() {
                     }
                 }
             }
+        } catch (e: SecurityException) {
+            permissionBlocked = true
+            updateNotification("Нет доступа к статистике. Открой AutoVPN Happ и выдай разрешение «Доступ к данным об использовании». Затем перезапусти мониторинг.")
         } catch (e: Exception) {
             val detail = (e.message ?: "без описания").take(100)
             updateNotification("Ошибка статистики: ${e.javaClass.simpleName}: $detail")
@@ -150,6 +157,7 @@ class MonitorService : Service() {
             Notification.Builder(this, channelId)
                 .setContentTitle("AutoVPN Happ")
                 .setContentText(message)
+                .setStyle(Notification.BigTextStyle().bigText(message))
                 .setSmallIcon(android.R.drawable.ic_lock_lock)
                 .setContentIntent(openIntent)
                 .setOngoing(true)
