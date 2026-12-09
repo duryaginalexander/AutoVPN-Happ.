@@ -93,7 +93,21 @@ class MainActivity : Activity() {
             dialog.window?.setBackgroundDrawable(bg(Color.rgb(31, 41, 55), 18))
             dialog.getButton(AlertDialog.BUTTON_POSITIVE)?.setTextColor(Color.WHITE)
             dialog.getButton(AlertDialog.BUTTON_NEUTRAL)?.setTextColor(Color.LTGRAY)
-            dialog.listView?.setBackgroundColor(Color.rgb(31, 41, 55))
+            dialog.listView?.apply {
+                setBackgroundColor(Color.rgb(31, 41, 55))
+                fun fixVisibleText() {
+                    for (i in 0 until childCount) {
+                        (getChildAt(i) as? TextView)?.setTextColor(Color.WHITE)
+                    }
+                }
+                fixVisibleText()
+                setOnScrollListener(object : android.widget.AbsListView.OnScrollListener {
+                    override fun onScrollStateChanged(view: android.widget.AbsListView?, scrollState: Int) = Unit
+                    override fun onScroll(view: android.widget.AbsListView?, firstVisibleItem: Int, visibleItemCount: Int, totalItemCount: Int) {
+                        fixVisibleText()
+                    }
+                })
+            }
         }
         dialog.show()
     }
