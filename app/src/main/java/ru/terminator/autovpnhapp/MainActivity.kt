@@ -1,9 +1,11 @@
 package ru.terminator.autovpnhapp
 
+import android.Manifest
 import android.app.Activity
 import android.app.AppOpsManager
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
@@ -13,6 +15,9 @@ import android.widget.LinearLayout
 import android.widget.TextView
 
 class MainActivity : Activity() {
+    private lateinit var status: TextView
+    private val notificationRequestCode = 701
+
     private fun hasUsageAccess(): Boolean {
         val ops = getSystemService(Context.APP_OPS_SERVICE) as AppOpsManager
         return ops.checkOpNoThrow(
@@ -20,6 +25,17 @@ class MainActivity : Activity() {
             android.os.Process.myUid(),
             packageName
         ) == AppOpsManager.MODE_ALLOWED
+    }
+
+    private fun startMonitoring() {
+        if (!hasUsageAccess()) {
+            status.text = "Сначала разреши доступ к статистике приложений."
+            startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))
+            return
+        }
+        val service = Intent(this, MonitorService::class.java)
+        if (Build.VERSION.SDK_INT >= 26) startForegroundService(service) else startService(service)
+        status.text = "Команда запуска отправлена. Проверь уведомление AutoVPN Happ."
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -34,6 +50,12 @@ class MainActivity : Activity() {
             text = "AutoVPN Happ\n\nАвтоматически управляет VPN Happ для ChatGPT, YouTube, Gemini, Telegram и Instagram.\n\nРаботает по приложению на переднем плане. Фоновую активность других приложений не отслеживает."
             textSize = 18f
         })
+        status = TextView(this).apply {
+            text = "Статус: ожидание"
+            textSize = 14f
+            setPadding(0, 24, 0, 24)
+        }
+        layout.addView(status)
         layout.addView(Button(this).apply {
             text = "1. Разрешить доступ к статистике"
             setOnClickListener { startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)) }
@@ -41,18 +63,37 @@ class MainActivity : Activity() {
         layout.addView(Button(this).apply {
             text = "2. Запустить мониторинг"
             setOnClickListener {
-                if (!hasUsageAccess()) {
-                    startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))
+                if (Build.VERSION.SDK_INT >= 33 &&
+                    checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                ) {
+                    requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), notificationRequestCode)
                 } else {
-                    val service = Intent(this@MainActivity, MonitorService::class.java)
-                    if (Build.VERSION.SDK_INT >= 26) startForegroundService(service) else startService(service)
+                    startMonitoring()
                 }
             }
         })
         layout.addView(Button(this).apply {
             text = "Остановить мониторинг"
-            setOnClickListener { stopService(Intent(this@MainActivity, MonitorService::class.java)) }
+            setOnClickListener {
+                stopService(Intent(this@MainActivity, MonitorService::class.java))
+                status.text = "Команда остановки отправлена."
+            }
         })
         setContentView(layout)
+    }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == notificationRequestCode) {
+            if (grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
+                startMonitoring()
+            } else {
+                status.text = "Уведомления запрещены. Разреши их в настройках приложения, затем запусти мониторинг."
+            }
+        }
     }
 }
