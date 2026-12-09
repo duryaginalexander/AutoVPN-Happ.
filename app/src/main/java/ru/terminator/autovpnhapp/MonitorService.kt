@@ -32,7 +32,7 @@ class MonitorService : Service() {
     private var stopAt = 0L
     private var lastToggleAt = 0L
     private var permissionBlocked = false
-    private val stopDelayMs = 60_000L
+    private val stopDelayMs = 15_000L
     private val channelId = "autovpn_monitor"
 
     private val loop = object : Runnable {
@@ -107,7 +107,7 @@ class MonitorService : Service() {
                         stopAt = 0L
                         updateNotification(if (managedVpn) "Автоматическое отключение запрошено" else "Нет целевых приложений; ручной VPN не трогаем")
                     } else {
-                        updateNotification("Нет целевых приложений; проверка через 60 секунд")
+                        updateNotification("Нет целевых приложений; проверка через 15 секунд")
                     }
                 }
             }
