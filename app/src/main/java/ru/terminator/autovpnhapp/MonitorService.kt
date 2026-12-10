@@ -28,14 +28,20 @@ class MonitorService : Service() {
 
     private fun targetPackages(): Set<String> =
         prefs.getStringSet("target_packages", null)?.toSet() ?: defaultTargetPackages
+
     private val neutralPackages = setOf("ru.terminator.autovpnhapp", "com.happproxy", "com.android.systemui")
     private val prefs by lazy { getSharedPreferences("autovpn_state", Context.MODE_PRIVATE) }
     private var foregroundPackage: String? = null
     private var lastEventTime = 0L
     private var stopAt = 0L
-    private var lastToggleAt = 0L
+    private var lastCommandAt = 0L
+    private var pendingVpnCommand: PendingVpnCommand? = null
+    private var blockedCommand: VpnCommand? = null
     private var permissionBlocked = false
+
     private val stopDelayMs = 15_000L
+    private val commandTimeoutMs = 10_000L
+    private val commandCooldownMs = 8_000L
     private val channelId = "autovpn_monitor"
 
     private val loop = object : Runnable {
@@ -84,31 +90,55 @@ class MonitorService : Service() {
 
             val current = foregroundPackage
             val vpnActive = isVpnActive()
+            reconcileVpnCommand(vpnActive, now)
             val managedVpn = prefs.getBoolean("managed_vpn", false)
 
             when {
                 current in targetPackages() -> {
                     stopAt = 0L
-                    if (!vpnActive && now - lastToggleAt >= 8_000L) {
-                        sendHappToggle()
-                        prefs.edit().putBoolean("managed_vpn", true).apply()
-                        lastToggleAt = now
+                    when {
+                        pendingVpnCommand?.command == VpnCommand.CONNECT ->
+                            updateNotification("Ожидаем подтверждение подключения Happ…")
+
+                        !vpnActive && blockedCommand != VpnCommand.CONNECT -> {
+                            requestVpnCommand(VpnCommand.CONNECT, now)
+                        }
+
+                        !vpnActive ->
+                            updateNotification("Не удалось подтвердить подключение Happ. Ожидаю смены условий.")
+
+                        else ->
+                            updateNotification("Целевое приложение: ${label(current!!)}")
                     }
-                    updateNotification("Целевое приложение: ${label(current!!)}")
                 }
+
                 current in neutralPackages -> Unit
+
                 else -> {
                     if (stopAt == 0L) stopAt = now + stopDelayMs
                     if (now >= stopAt) {
-                        if (managedVpn && vpnActive && now - lastToggleAt >= 8_000L) {
-                            sendHappToggle()
-                            prefs.edit().putBoolean("managed_vpn", false).apply()
-                            lastToggleAt = now
-                        } else if (managedVpn && !vpnActive) {
-                            prefs.edit().putBoolean("managed_vpn", false).apply()
+                        when {
+                            pendingVpnCommand != null -> {
+                                updateNotification("Ожидаем завершения предыдущей команды Happ…")
+                            }
+
+                            managedVpn && vpnActive -> {
+                                if (blockedCommand == VpnCommand.CONNECT) blockedCommand = null
+                                requestVpnCommand(VpnCommand.DISCONNECT, now)
+                            }
+
+                            managedVpn -> {
+                                prefs.edit().putBoolean("managed_vpn", false).apply()
+                                blockedCommand = null
+                                updateNotification("VPN уже отключён; управление освобождено")
+                            }
+
+                            else -> {
+                                if (blockedCommand == VpnCommand.CONNECT) blockedCommand = null
+                                updateNotification("Нет целевых приложений; ручной VPN не трогаем")
+                            }
                         }
                         stopAt = 0L
-                        updateNotification(if (managedVpn) "Автоматическое отключение запрошено" else "Нет целевых приложений; ручной VPN не трогаем")
                     } else {
                         updateNotification("Нет целевых приложений; активно: ${current ?: "неизвестно"}; проверка через 15 секунд")
                     }
@@ -121,6 +151,59 @@ class MonitorService : Service() {
             val detail = (e.message ?: "без описания").take(100)
             updateNotification("Ошибка статистики: ${e.javaClass.simpleName}: $detail")
         }
+    }
+
+    /**
+     * The Happ integration currently exposes a toggle broadcast. Because a toggle is not
+     * idempotent, never send another command while one is pending or after an unconfirmed
+     * command until the desired state changes or a late state change is observed.
+     */
+    private fun requestVpnCommand(command: VpnCommand, now: Long) {
+        if (pendingVpnCommand != null) return
+        if (blockedCommand == command) return
+        if (now - lastCommandAt < commandCooldownMs) return
+
+        sendHappToggle()
+        pendingVpnCommand = PendingVpnCommand(command, now)
+        lastCommandAt = now
+        updateNotification(
+            if (command == VpnCommand.CONNECT) "Команда подключения отправлена; проверяем VPN…"
+            else "Команда отключения отправлена; проверяем VPN…"
+        )
+    }
+
+    private fun reconcileVpnCommand(vpnActive: Boolean, now: Long) {
+        val pending = pendingVpnCommand
+        if (pending != null && vpnActive == pending.command.expectedConnected) {
+            confirmVpnCommand(pending.command)
+            pendingVpnCommand = null
+            blockedCommand = null
+            return
+        }
+
+        val blocked = blockedCommand
+        if (blocked != null && vpnActive == blocked.expectedConnected) {
+            confirmVpnCommand(blocked)
+            blockedCommand = null
+            return
+        }
+
+        if (pending != null && now - pending.requestedAtMillis >= commandTimeoutMs) {
+            pendingVpnCommand = null
+            blockedCommand = pending.command
+            updateNotification(
+                if (pending.command == VpnCommand.CONNECT)
+                    "Не удалось подтвердить подключение Happ. Автоповтор заблокирован во избежание двойного переключения."
+                else
+                    "Не удалось подтвердить отключение Happ. Автоповтор заблокирован во избежание двойного переключения."
+            )
+        }
+    }
+
+    private fun confirmVpnCommand(command: VpnCommand) {
+        prefs.edit()
+            .putBoolean("managed_vpn", command == VpnCommand.CONNECT)
+            .apply()
     }
 
     private fun isVpnActive(): Boolean {
