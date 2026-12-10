@@ -16,7 +16,12 @@ import android.provider.Settings
 import android.view.Gravity
 import android.widget.Button
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
+import android.widget.Toast
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 class MainActivity : Activity() {
     private lateinit var status: TextView
@@ -46,6 +51,7 @@ class MainActivity : Activity() {
         try { startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)) }
         catch (_: Exception) { status.text = "Открой настройки Android → Специальный доступ → Доступ к данным об использовании." }
     }
+
     private fun startMonitoring() {
         if (!hasUsageAccess()) { status.text = "Нужно разрешить доступ к статистике использования."; openUsageSettings(); return }
         try {
@@ -54,6 +60,17 @@ class MainActivity : Activity() {
             status.text = "Служба запущена"
         } catch (e: SecurityException) { status.text = "Ошибка запуска службы: ${e.message ?: "SecurityException"}" }
     }
+
+    private fun serviceAction(action: String) {
+        try {
+            val intent = Intent(this, MonitorService::class.java).setAction(action)
+            if (Build.VERSION.SDK_INT >= 26) startForegroundService(intent) else startService(intent)
+            Toast.makeText(this, "Команда отправлена", Toast.LENGTH_SHORT).show()
+        } catch (e: Exception) {
+            Toast.makeText(this, "Не удалось выполнить команду: ${e.message}", Toast.LENGTH_LONG).show()
+        }
+    }
+
     private fun actionButton(title: String, action: () -> Unit) = Button(this).apply {
         text = title
         isAllCaps = false
@@ -96,20 +113,73 @@ class MainActivity : Activity() {
             dialog.listView?.apply {
                 setBackgroundColor(Color.rgb(31, 41, 55))
                 fun fixVisibleText() {
-                    for (i in 0 until childCount) {
-                        (getChildAt(i) as? TextView)?.setTextColor(Color.WHITE)
-                    }
+                    for (i in 0 until childCount) (getChildAt(i) as? TextView)?.setTextColor(Color.WHITE)
                 }
                 fixVisibleText()
                 setOnScrollListener(object : android.widget.AbsListView.OnScrollListener {
                     override fun onScrollStateChanged(view: android.widget.AbsListView?, scrollState: Int) = Unit
-                    override fun onScroll(view: android.widget.AbsListView?, firstVisibleItem: Int, visibleItemCount: Int, totalItemCount: Int) {
-                        fixVisibleText()
-                    }
+                    override fun onScroll(view: android.widget.AbsListView?, firstVisibleItem: Int, visibleItemCount: Int, totalItemCount: Int) { fixVisibleText() }
                 })
             }
         }
         dialog.show()
+    }
+
+    private fun showNetworkProfiles() {
+        val names = arrayOf("Wi-Fi", "Мобильная сеть")
+        val checked = booleanArrayOf(
+            prefs.getBoolean("profile_wifi_enabled", true),
+            prefs.getBoolean("profile_mobile_enabled", true)
+        )
+        AlertDialog.Builder(this)
+            .setTitle("Профили подключения")
+            .setMultiChoiceItems(names, checked) { _, which, value -> checked[which] = value }
+            .setPositiveButton("Сохранить") { _, _ ->
+                prefs.edit()
+                    .putBoolean("profile_wifi_enabled", checked[0])
+                    .putBoolean("profile_mobile_enabled", checked[1])
+                    .apply()
+                Toast.makeText(this, "Профили сохранены", Toast.LENGTH_SHORT).show()
+            }
+            .setNegativeButton("Отмена", null)
+            .show()
+    }
+
+    private fun showStatisticsAndLog() {
+        val started = prefs.getLong("service_started_at", 0L)
+        val uptime = if (started == 0L) "Служба ещё не запускалась" else {
+            val seconds = ((System.currentTimeMillis() - started) / 1000L).coerceAtLeast(0L)
+            val hours = seconds / 3600L
+            val minutes = (seconds % 3600L) / 60L
+            "С момента первого запуска: ${hours} ч ${minutes} мин"
+        }
+        val switches = prefs.getInt("vpn_switch_count", 0)
+        val formatter = SimpleDateFormat("HH:mm:ss", Locale.getDefault())
+        val events = (prefs.getString("event_log", "") ?: "").lines().filter { it.isNotBlank() }.takeLast(20).asReversed()
+        val log = events.joinToString("\n") { line ->
+            val parts = line.split("|", limit = 2)
+            val time = parts.firstOrNull()?.toLongOrNull()?.let { formatter.format(Date(it)) } ?: "--:--:--"
+            "$time  ${parts.getOrNull(1) ?: line}"
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Статистика и журнал")
+            .setMessage("Переключений VPN: $switches\n$uptime\n\nПоследние события:\n${log.ifBlank { "Пока нет событий" }}")
+            .setPositiveButton("Закрыть", null)
+            .show()
+    }
+
+    private fun refreshStatus() {
+        if (!::status.isInitialized) return
+        val allowed = hasUsageAccess()
+        val paused = prefs.getBoolean("automation_paused", false)
+        val manual = prefs.getBoolean("manual_override", false)
+        status.text = when {
+            !allowed -> "● Требуется разрешение на статистику"
+            manual -> "● Ручное управление VPN"
+            paused -> "● Автоматика приостановлена"
+            else -> "● Доступ к статистике разрешён · автоматика готова"
+        }
+        if (::count.isInitialized) count.text = "Выбрано приложений: ${selected().size}"
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -118,7 +188,7 @@ class MainActivity : Activity() {
         window.navigationBarColor = Color.rgb(17, 24, 39)
         val page = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER
+            gravity = Gravity.CENTER_HORIZONTAL
             setBackgroundColor(Color.rgb(17, 24, 39))
             setPadding(dp(20), dp(24), dp(20), dp(20))
         }
@@ -137,41 +207,64 @@ class MainActivity : Activity() {
         status.setPadding(dp(4), dp(4), dp(4), dp(12))
         page.addView(status)
 
+        fun addSection(title: String) {
+            page.addView(label(title, 15f, Color.rgb(209, 213, 219), true).apply {
+                gravity = Gravity.CENTER
+                setPadding(0, dp(12), 0, dp(8))
+            })
+        }
         fun addAction(title: String, action: () -> Unit) {
             page.addView(actionButton(title, action), LinearLayout.LayoutParams(-2, dp(48)).apply {
                 gravity = Gravity.CENTER_HORIZONTAL
-                bottomMargin = dp(10)
+                bottomMargin = dp(9)
             })
         }
+
+        addSection("Управление")
         addAction("Запуск службы") {
             if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)
                 requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), requestCode)
             else startMonitoring()
         }
+        addAction("Пауза автоматики") { serviceAction(MonitorService.ACTION_PAUSE) }
+        addAction("Вернуть автоматику") { serviceAction(MonitorService.ACTION_AUTO) }
         addAction("Остановка службы") {
             stopService(Intent(this, MonitorService::class.java))
             status.text = "Служба остановлена"
         }
-        addAction("Целевые приложения") { showTargetPicker() }
 
+        addSection("Ручное управление VPN")
+        addAction("Включить VPN вручную") { serviceAction(MonitorService.ACTION_MANUAL_CONNECT) }
+        addAction("Выключить VPN вручную") { serviceAction(MonitorService.ACTION_MANUAL_DISCONNECT) }
+        addAction("Передать управление автоматике") { serviceAction(MonitorService.ACTION_AUTO) }
+
+        addSection("Правила и профили")
+        addAction("Целевые приложения") { showTargetPicker() }
         count = label("", 12f, Color.rgb(156, 163, 175))
         count.gravity = Gravity.CENTER
-        count.setPadding(0, dp(2), 0, dp(12))
+        count.setPadding(0, dp(2), 0, dp(8))
         page.addView(count)
+        addAction("Профили Wi-Fi / мобильная сеть") { showNetworkProfiles() }
+
+        addSection("Диагностика")
+        addAction("Статистика и журнал событий") { showStatisticsAndLog() }
         addAction("Доступ к статистике") { openUsageSettings() }
 
-        page.addView(label("Выбор приложений сохраняется автоматически.", 12f, Color.rgb(107, 114, 128)).apply {
+        page.addView(label("Настройки сохраняются на устройстве. Сетевой трафик не анализируется.", 12f, Color.rgb(107, 114, 128)).apply {
             gravity = Gravity.CENTER
             setPadding(0, dp(14), 0, 0)
         })
-        setContentView(page)
+        val scroll = ScrollView(this).apply { isFillViewport = true; addView(page) }
+        setContentView(scroll)
         count.text = "Выбрано приложений: ${selected().size}"
+        refreshStatus()
     }
 
     override fun onResume() {
         super.onResume()
-        if (::status.isInitialized) status.text = if (hasUsageAccess()) "● Доступ к статистике разрешён" else "● Требуется разрешение на статистику"
+        refreshStatus()
     }
+
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         if (requestCode == this.requestCode) {
