@@ -6,6 +6,7 @@ import android.app.AlertDialog
 import android.app.AppOpsManager
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.content.pm.PackageManager
 import android.content.res.ColorStateList
 import android.widget.CheckedTextView
@@ -24,12 +25,16 @@ import android.widget.Toast
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import org.json.JSONArray
+import org.json.JSONObject
 
 class MainActivity : Activity() {
     private lateinit var status: TextView
     private lateinit var count: TextView
     private lateinit var automationIndicator: TextView
     private val requestCode = 701
+    private val exportRequestCode = 702
+    private val importRequestCode = 703
     private val prefs by lazy { getSharedPreferences("autovpn_state", Context.MODE_PRIVATE) }
     private val defaults = setOf("com.openai.chatgpt", "com.google.android.youtube", "com.google.android.apps.bard", "org.telegram.messenger", "com.instagram.android")
     private data class AppItem(val pkg: String, val label: String)
@@ -150,6 +155,95 @@ class MainActivity : Activity() {
             }
             .setNegativeButton("Отмена", null)
             .show()
+    }
+
+    private fun exportSettings() {
+        val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "application/json"
+            putExtra(Intent.EXTRA_TITLE, "autovpn-settings-backup.json")
+        }
+        startActivityForResult(intent, exportRequestCode)
+    }
+
+    private fun importSettings() {
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "application/json"
+        }
+        startActivityForResult(intent, importRequestCode)
+    }
+
+    private fun writeSettingsBackup(uri: Uri) {
+        try {
+            val root = JSONObject()
+            val values = JSONObject()
+            prefs.all.forEach { (key, value) ->
+                val item = JSONObject()
+                when (value) {
+                    is String -> { item.put("type", "string"); item.put("value", value) }
+                    is Boolean -> { item.put("type", "boolean"); item.put("value", value) }
+                    is Int -> { item.put("type", "int"); item.put("value", value) }
+                    is Long -> { item.put("type", "long"); item.put("value", value) }
+                    is Float -> { item.put("type", "float"); item.put("value", value.toDouble()) }
+                    is Set<*> -> {
+                        item.put("type", "stringSet")
+                        item.put("value", JSONArray(value.filterIsInstance<String>()))
+                    }
+                }
+                if (item.has("type")) values.put(key, item)
+            }
+            root.put("format", "autovpn-settings-v1")
+            root.put("values", values)
+            contentResolver.openOutputStream(uri)?.bufferedWriter()?.use { it.write(root.toString(2)) }
+                ?: throw IllegalStateException("Не удалось открыть файл")
+            Toast.makeText(this, "Резервная копия настроек сохранена", Toast.LENGTH_LONG).show()
+        } catch (e: Exception) {
+            Toast.makeText(this, "Ошибка экспорта: ${e.message}", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun readSettingsBackup(uri: Uri) {
+        try {
+            val raw = contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+                ?: throw IllegalStateException("Не удалось прочитать файл")
+            val root = JSONObject(raw)
+            require(root.optString("format") == "autovpn-settings-v1") { "Неподдерживаемый формат копии" }
+            val values = root.getJSONObject("values")
+            val editor = prefs.edit().clear()
+            val keys = values.keys()
+            while (keys.hasNext()) {
+                val key = keys.next()
+                val item = values.getJSONObject(key)
+                when (item.getString("type")) {
+                    "string" -> editor.putString(key, item.getString("value"))
+                    "boolean" -> editor.putBoolean(key, item.getBoolean("value"))
+                    "int" -> editor.putInt(key, item.getInt("value"))
+                    "long" -> editor.putLong(key, item.getLong("value"))
+                    "float" -> editor.putFloat(key, item.getDouble("value").toFloat())
+                    "stringSet" -> {
+                        val array = item.getJSONArray("value")
+                        val set = (0 until array.length()).map { array.getString(it) }.toSet()
+                        editor.putStringSet(key, set)
+                    }
+                }
+            }
+            editor.apply()
+            refreshStatus()
+            Toast.makeText(this, "Настройки восстановлены. Перезапусти службу мониторинга.", Toast.LENGTH_LONG).show()
+        } catch (e: Exception) {
+            Toast.makeText(this, "Ошибка импорта: ${e.message}", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (resultCode != RESULT_OK) return
+        val uri = data?.data ?: return
+        when (requestCode) {
+            exportRequestCode -> writeSettingsBackup(uri)
+            importRequestCode -> readSettingsBackup(uri)
+        }
     }
 
     private fun showStatisticsAndLog() {
@@ -275,6 +369,8 @@ class MainActivity : Activity() {
         addAction("Профили Wi-Fi / мобильная сеть") { showNetworkProfiles() }
 
         addSection("Диагностика")
+        addAction("Экспорт настроек") { exportSettings() }
+        addAction("Импорт настроек") { importSettings() }
         addAction("Статистика и журнал событий") { showStatisticsAndLog() }
         addAction("Доступ к статистике") { openUsageSettings() }
 
