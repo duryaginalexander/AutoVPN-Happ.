@@ -161,9 +161,17 @@ class MainActivity : Activity() {
             val time = parts.firstOrNull()?.toLongOrNull()?.let { formatter.format(Date(it)) } ?: "--:--:--"
             "$time  ${parts.getOrNull(1) ?: line}"
         }
+        val observedPackage = prefs.getString("last_observed_package", "") ?: ""
+        val observedLabel = if (observedPackage.isBlank()) "не определено" else try {
+            packageManager.getApplicationLabel(packageManager.getApplicationInfo(observedPackage, 0)).toString()
+        } catch (_: Exception) { observedPackage }
+        val observedTarget = observedPackage.isNotBlank() && observedPackage in selected()
+        val diagnostic = "Последнее обнаруженное: $observedLabel" +
+            (if (observedPackage.isNotBlank()) " ($observedPackage)" else "") +
+            "\\nСовпадает с целевым списком: ${if (observedTarget) "да" else "нет"}"
         AlertDialog.Builder(this)
             .setTitle("Статистика и журнал")
-            .setMessage("Переключений VPN: $switches\n$uptime\n\nПоследние события:\n${log.ifBlank { "Пока нет событий" }}")
+            .setMessage("Переключений VPN: $switches\n$uptime\n\n$diagnostic\n\nПоследние события:\n${log.ifBlank { "Пока нет событий" }}")
             .setPositiveButton("Закрыть", null)
             .show()
     }
