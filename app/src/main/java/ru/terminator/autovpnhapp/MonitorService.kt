@@ -124,6 +124,20 @@ class MonitorService : Service() {
             }
 
             val current = foregroundPackage
+            val previousObserved = prefs.getString("last_observed_package", null)
+            if (current != previousObserved) {
+                val packageValue = current ?: ""
+                val isTarget = current != null && current in targetPackages()
+                prefs.edit()
+                    .putString("last_observed_package", packageValue)
+                    .putBoolean("last_observed_is_target", isTarget)
+                    .apply()
+                if (current != null) {
+                    logEvent("Активное приложение: ${label(current)} · $current · ${if (isTarget) "цель" else "не цель"}")
+                } else {
+                    logEvent("Активное приложение не определено")
+                }
+            }
             val vpnActive = isVpnActive()
             reconcileVpnCommand(vpnActive, now)
 
