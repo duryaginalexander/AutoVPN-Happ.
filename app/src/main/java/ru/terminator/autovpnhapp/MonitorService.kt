@@ -96,6 +96,7 @@ class MonitorService : Service() {
             when {
                 current in targetPackages() -> {
                     stopAt = 0L
+                    if (blockedCommand == VpnCommand.DISCONNECT) blockedCommand = null
                     when {
                         pendingVpnCommand?.command == VpnCommand.CONNECT ->
                             updateNotification("Ожидаем подтверждение подключения Happ…")
