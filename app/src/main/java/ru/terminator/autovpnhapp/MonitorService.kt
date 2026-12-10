@@ -17,15 +17,22 @@ import android.os.IBinder
 import android.os.Looper
 
 class MonitorService : Service() {
+    companion object {
+        const val ACTION_PAUSE = "ru.terminator.autovpnhapp.PAUSE"
+        const val ACTION_RESUME = "ru.terminator.autovpnhapp.RESUME"
+        const val ACTION_STOP = "ru.terminator.autovpnhapp.STOP"
+        const val ACTION_MANUAL_CONNECT = "ru.terminator.autovpnhapp.MANUAL_CONNECT"
+        const val ACTION_MANUAL_DISCONNECT = "ru.terminator.autovpnhapp.MANUAL_DISCONNECT"
+        const val ACTION_AUTO = "ru.terminator.autovpnhapp.RETURN_AUTO"
+        private const val NOTIFICATION_ID = 1
+    }
+
     private val handler = Handler(Looper.getMainLooper())
     private val defaultTargetPackages = setOf(
-        "com.openai.chatgpt",
-        "com.google.android.youtube",
-        "com.google.android.apps.bard",
-        "org.telegram.messenger",
+        "com.openai.chatgpt", "com.google.android.youtube",
+        "com.google.android.apps.bard", "org.telegram.messenger",
         "com.instagram.android"
     )
-
     private fun targetPackages(): Set<String> =
         prefs.getStringSet("target_packages", null)?.toSet() ?: defaultTargetPackages
 
@@ -38,7 +45,6 @@ class MonitorService : Service() {
     private var pendingVpnCommand: PendingVpnCommand? = null
     private var blockedCommand: VpnCommand? = null
     private var permissionBlocked = false
-
     private val stopDelayMs = 15_000L
     private val commandTimeoutMs = 10_000L
     private val commandCooldownMs = 8_000L
@@ -55,11 +61,42 @@ class MonitorService : Service() {
     override fun onCreate() {
         super.onCreate()
         createNotificationChannel()
-        startForeground(1, buildNotification("Мониторинг запущен"))
+        if (prefs.getLong("service_started_at", 0L) == 0L) {
+            prefs.edit().putLong("service_started_at", System.currentTimeMillis()).apply()
+        }
+        logEvent("Служба запущена")
+        startForeground(NOTIFICATION_ID, buildNotification("Автоматика активна", "Ожидаю целевые приложения"))
         handler.post(loop)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        when (intent?.action) {
+            ACTION_PAUSE -> {
+                prefs.edit().putBoolean("automation_paused", true).apply()
+                logEvent("Автоматика приостановлена")
+                updateNotification("Автоматика на паузе", "VPN не переключается автоматически")
+            }
+            ACTION_RESUME, ACTION_AUTO -> {
+                prefs.edit().putBoolean("automation_paused", false)
+                    .putBoolean("manual_override", false).apply()
+                logEvent("Автоматическое управление возобновлено")
+                updateNotification("Автоматика активна", "Правила снова управляют VPN")
+            }
+            ACTION_MANUAL_CONNECT, ACTION_MANUAL_DISCONNECT -> {
+                val connected = intent.action == ACTION_MANUAL_CONNECT
+                prefs.edit().putBoolean("manual_override", true)
+                    .putBoolean("manual_vpn_connected", connected).apply()
+                blockedCommand = null
+                stopAt = 0L
+                logEvent(if (connected) "Ручное включение VPN" else "Ручное отключение VPN")
+            }
+            ACTION_STOP -> {
+                logEvent("Служба остановлена пользователем")
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf()
+                return START_NOT_STICKY
+            }
+        }
         permissionBlocked = false
         handler.removeCallbacks(loop)
         handler.post(loop)
@@ -73,17 +110,13 @@ class MonitorService : Service() {
             val begin = if (lastEventTime == 0L) now - 20_000L else lastEventTime + 1L
             val events = usage.queryEvents(begin, now)
             val event = UsageEvents.Event()
-
             while (events.hasNextEvent()) {
                 events.getNextEvent(event)
                 when (event.eventType) {
-                    UsageEvents.Event.ACTIVITY_RESUMED,
-                    UsageEvents.Event.MOVE_TO_FOREGROUND -> foregroundPackage = event.packageName
-
-                    UsageEvents.Event.ACTIVITY_PAUSED,
-                    UsageEvents.Event.MOVE_TO_BACKGROUND -> {
+                    UsageEvents.Event.ACTIVITY_RESUMED, UsageEvents.Event.MOVE_TO_FOREGROUND ->
+                        foregroundPackage = event.packageName
+                    UsageEvents.Event.ACTIVITY_PAUSED, UsageEvents.Event.MOVE_TO_BACKGROUND ->
                         if (foregroundPackage == event.packageName) foregroundPackage = null
-                    }
                 }
                 lastEventTime = maxOf(lastEventTime, event.timeStamp)
             }
@@ -91,86 +124,96 @@ class MonitorService : Service() {
             val current = foregroundPackage
             val vpnActive = isVpnActive()
             reconcileVpnCommand(vpnActive, now)
-            val managedVpn = prefs.getBoolean("managed_vpn", false)
 
+            if (prefs.getBoolean("manual_override", false)) {
+                val desired = prefs.getBoolean("manual_vpn_connected", false)
+                if (vpnActive == desired) {
+                    updateNotification("Ручное управление", if (vpnActive) "VPN включён вручную" else "VPN выключен вручную")
+                } else {
+                    requestVpnCommand(if (desired) VpnCommand.CONNECT else VpnCommand.DISCONNECT, now)
+                }
+                return
+            }
+
+            if (prefs.getBoolean("automation_paused", false)) {
+                updateNotification("Автоматика на паузе", if (vpnActive) "VPN включён; автоматические переключения приостановлены" else "VPN выключен; автоматические переключения приостановлены")
+                return
+            }
+
+            val managedVpn = prefs.getBoolean("managed_vpn", false)
             when {
                 current in targetPackages() -> {
                     stopAt = 0L
+                    if (!profileAllowsCurrentNetwork()) {
+                        if (managedVpn && vpnActive) requestVpnCommand(VpnCommand.DISCONNECT, now)
+                        else updateNotification("Профиль сети не разрешает VPN", "Целевое приложение: ${label(current!!)}")
+                        return
+                    }
                     if (blockedCommand == VpnCommand.DISCONNECT) blockedCommand = null
                     when {
                         pendingVpnCommand?.command == VpnCommand.CONNECT ->
-                            updateNotification("Ожидаем подтверждение подключения Happ…")
-
-                        !vpnActive && blockedCommand != VpnCommand.CONNECT -> {
+                            updateNotification("Подключаем VPN", "Ожидаем подтверждение Happ")
+                        !vpnActive && blockedCommand != VpnCommand.CONNECT ->
                             requestVpnCommand(VpnCommand.CONNECT, now)
-                        }
-
                         !vpnActive ->
-                            updateNotification("Не удалось подтвердить подключение Happ. Ожидаю смены условий.")
-
-                        else ->
-                            updateNotification("Целевое приложение: ${label(current!!)}")
+                            updateNotification("Не удалось подключить VPN", "Повтор заблокирован до смены состояния")
+                        else -> updateNotification("VPN включён", "Активно приложение: ${label(current!!)}")
                     }
                 }
-
                 current in neutralPackages -> Unit
-
                 else -> {
                     if (stopAt == 0L) stopAt = now + stopDelayMs
                     if (now >= stopAt) {
                         when {
-                            pendingVpnCommand != null -> {
-                                updateNotification("Ожидаем завершения предыдущей команды Happ…")
-                            }
-
-                            managedVpn && vpnActive -> {
-                                if (blockedCommand == VpnCommand.CONNECT) blockedCommand = null
-                                requestVpnCommand(VpnCommand.DISCONNECT, now)
-                            }
-
+                            pendingVpnCommand != null ->
+                                updateNotification("Завершаем переключение", "Ожидаем ответ Happ")
+                            managedVpn && vpnActive -> requestVpnCommand(VpnCommand.DISCONNECT, now)
                             managedVpn -> {
                                 prefs.edit().putBoolean("managed_vpn", false).apply()
                                 blockedCommand = null
-                                updateNotification("VPN уже отключён; управление освобождено")
+                                updateNotification("VPN выключен", "Автоматика готова к следующему запуску")
                             }
-
-                            else -> {
-                                if (blockedCommand == VpnCommand.CONNECT) blockedCommand = null
-                                updateNotification("Нет целевых приложений; ручной VPN не трогаем")
-                            }
+                            else -> updateNotification("Ожидание", if (vpnActive) "Ручной VPN не трогаем" else "Нет активных целевых приложений")
                         }
                         stopAt = 0L
                     } else {
-                        updateNotification("Нет целевых приложений; активно: ${current ?: "неизвестно"}; проверка через 15 секунд")
+                        val seconds = ((stopAt - now + 999L) / 1000L).coerceAtLeast(1L)
+                        updateNotification("Ожидание отключения", "Нет целевых приложений · проверка через ${seconds} с")
                     }
                 }
             }
         } catch (e: SecurityException) {
             permissionBlocked = true
-            updateNotification("Нет доступа к статистике. Открой AutoVPN Happ и выдай разрешение «Доступ к данным об использовании». Затем перезапусти мониторинг.")
+            updateNotification("Требуется разрешение", "Открой AutoVPN Happ и разреши доступ к статистике использования")
+            logEvent("Потерян доступ к статистике использования")
         } catch (e: Exception) {
-            val detail = (e.message ?: "без описания").take(100)
-            updateNotification("Ошибка статистики: ${e.javaClass.simpleName}: $detail")
+            updateNotification("Ошибка мониторинга", e.javaClass.simpleName + ": " + (e.message ?: "без описания").take(70))
         }
     }
 
-    /**
-     * The Happ integration currently exposes a toggle broadcast. Because a toggle is not
-     * idempotent, never send another command while one is pending or after an unconfirmed
-     * command until the desired state changes or a late state change is observed.
-     */
-    private fun requestVpnCommand(command: VpnCommand, now: Long) {
-        if (pendingVpnCommand != null) return
-        if (blockedCommand == command) return
-        if (now - lastCommandAt < commandCooldownMs) return
+    private fun profileAllowsCurrentNetwork(): Boolean {
+        val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        val networks = cm.allNetworks
+        var wifi = false
+        var mobile = false
+        for (network in networks) {
+            val caps = cm.getNetworkCapabilities(network) ?: continue
+            if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) continue
+            if (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) wifi = true
+            if (caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)) mobile = true
+        }
+        if (!wifi && !mobile) return true
+        return (wifi && prefs.getBoolean("profile_wifi_enabled", true)) ||
+            (mobile && prefs.getBoolean("profile_mobile_enabled", true))
+    }
 
+    private fun requestVpnCommand(command: VpnCommand, now: Long) {
+        if (pendingVpnCommand != null || blockedCommand == command) return
+        if (now - lastCommandAt < commandCooldownMs) return
         sendHappToggle()
         pendingVpnCommand = PendingVpnCommand(command, now)
         lastCommandAt = now
-        updateNotification(
-            if (command == VpnCommand.CONNECT) "Команда подключения отправлена; проверяем VPN…"
-            else "Команда отключения отправлена; проверяем VPN…"
-        )
+        updateNotification(if (command == VpnCommand.CONNECT) "Подключаем VPN" else "Отключаем VPN", "Ожидаем подтверждение Happ")
     }
 
     private fun reconcileVpnCommand(vpnActive: Boolean, now: Long) {
@@ -181,30 +224,23 @@ class MonitorService : Service() {
             blockedCommand = null
             return
         }
-
         val blocked = blockedCommand
         if (blocked != null && vpnActive == blocked.expectedConnected) {
             confirmVpnCommand(blocked)
             blockedCommand = null
             return
         }
-
         if (pending != null && now - pending.requestedAtMillis >= commandTimeoutMs) {
             pendingVpnCommand = null
             blockedCommand = pending.command
-            updateNotification(
-                if (pending.command == VpnCommand.CONNECT)
-                    "Не удалось подтвердить подключение Happ. Автоповтор заблокирован во избежание двойного переключения."
-                else
-                    "Не удалось подтвердить отключение Happ. Автоповтор заблокирован во избежание двойного переключения."
-            )
+            updateNotification("Не удалось подтвердить VPN", "Повторная команда заблокирована во избежание двойного переключения")
+            logEvent("Тайм-аут подтверждения команды ${pending.command}")
         }
     }
 
     private fun confirmVpnCommand(command: VpnCommand) {
-        prefs.edit()
-            .putBoolean("managed_vpn", command == VpnCommand.CONNECT)
-            .apply()
+        prefs.edit().putBoolean("managed_vpn", command == VpnCommand.CONNECT).apply()
+        logEvent(if (command == VpnCommand.CONNECT) "VPN подключён" else "VPN отключён")
     }
 
     private fun isVpnActive(): Boolean {
@@ -215,8 +251,7 @@ class MonitorService : Service() {
     }
 
     private fun sendHappToggle() {
-        val intent = Intent("com.happproxy.action.widget.click").setPackage("com.happproxy")
-        sendBroadcast(intent)
+        sendBroadcast(Intent("com.happproxy.action.widget.click").setPackage("com.happproxy"))
     }
 
     private fun label(pkg: String): String = when (pkg) {
@@ -225,44 +260,62 @@ class MonitorService : Service() {
         "com.google.android.apps.bard" -> "Gemini"
         "org.telegram.messenger" -> "Telegram"
         "com.instagram.android" -> "Instagram"
-        else -> pkg
+        else -> try {
+            val info = packageManager.getApplicationInfo(pkg, 0)
+            packageManager.getApplicationLabel(info).toString()
+        } catch (_: Exception) { "Приложение" }
+    }
+
+    private fun logEvent(value: String) {
+        val now = System.currentTimeMillis()
+        val old = prefs.getString("event_log", "") ?: ""
+        val lines = (old.lines().filter { it.isNotBlank() } + "$now|$value").takeLast(60)
+        prefs.edit().putString("event_log", lines.joinToString("\n")).apply()
+        prefs.edit().putInt("vpn_switch_count", prefs.getInt("vpn_switch_count", 0) + if (value == "VPN подключён" || value == "VPN отключён") 1 else 0).apply()
     }
 
     private fun createNotificationChannel() {
         if (Build.VERSION.SDK_INT >= 26) {
-            val channel = NotificationChannel(channelId, "AutoVPN monitor", NotificationManager.IMPORTANCE_LOW)
+            val channel = NotificationChannel(channelId, "AutoVPN Happ", NotificationManager.IMPORTANCE_LOW).apply {
+                description = "Постоянный статус автоматического управления VPN"
+                setSound(null, null)
+                enableVibration(false)
+                setShowBadge(false)
+            }
             getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
         }
     }
 
-    private fun buildNotification(message: String): Notification {
+    private fun serviceAction(action: String, requestCode: Int): PendingIntent {
+        val intent = Intent(this, MonitorService::class.java).setAction(action)
+        return PendingIntent.getService(this, requestCode, intent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+    }
+
+    private fun buildNotification(title: String, message: String): Notification {
         val openIntent = PendingIntent.getActivity(
             this, 0, Intent(this, MainActivity::class.java),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
-        return if (Build.VERSION.SDK_INT >= 26) {
-            Notification.Builder(this, channelId)
-                .setContentTitle("AutoVPN Happ")
-                .setContentText(message)
-                .setStyle(Notification.BigTextStyle().bigText(message))
-                .setSmallIcon(android.R.drawable.ic_lock_lock)
-                .setContentIntent(openIntent)
-                .setOngoing(true)
-                .build()
-        } else {
+        val paused = prefs.getBoolean("automation_paused", false)
+        val builder = if (Build.VERSION.SDK_INT >= 26) Notification.Builder(this, channelId) else {
             @Suppress("DEPRECATION")
             Notification.Builder(this)
-                .setContentTitle("AutoVPN Happ")
-                .setContentText(message)
-                .setSmallIcon(android.R.drawable.ic_lock_lock)
-                .setContentIntent(openIntent)
-                .setOngoing(true)
-                .build()
         }
+        builder.setContentTitle(title)
+            .setContentText(message)
+            .setStyle(Notification.BigTextStyle().bigText(message))
+            .setSmallIcon(android.R.drawable.ic_lock_lock)
+            .setContentIntent(openIntent)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setSilent(true)
+            .addAction(android.R.drawable.ic_media_pause, if (paused) "Возобновить" else "Пауза", serviceAction(if (paused) ACTION_RESUME else ACTION_PAUSE, 2))
+            .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Остановить", serviceAction(ACTION_STOP, 3))
+        return builder.build()
     }
 
-    private fun updateNotification(message: String) {
-        getSystemService(NotificationManager::class.java).notify(1, buildNotification(message))
+    private fun updateNotification(title: String, message: String) {
+        getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, buildNotification(title, message))
     }
 
     override fun onDestroy() {
