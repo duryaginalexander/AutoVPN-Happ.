@@ -45,6 +45,8 @@ class MonitorService : Service() {
     private var pendingVpnCommand: PendingVpnCommand? = null
     private var blockedCommand: VpnCommand? = null
     private var permissionBlocked = false
+    private var lastNotificationTitle: String? = null
+    private var lastNotificationMessage: String? = null
     private val stopDelayMs = 15_000L
     private val commandTimeoutMs = 10_000L
     private val commandCooldownMs = 8_000L
@@ -177,8 +179,7 @@ class MonitorService : Service() {
                         }
                         stopAt = 0L
                     } else {
-                        val seconds = ((stopAt - now + 999L) / 1000L).coerceAtLeast(1L)
-                        updateNotification("Ожидание отключения", "Нет целевых приложений · проверка через ${seconds} с")
+                        updateNotification("Ожидание отключения", "Нет целевых приложений · ждём 15 секунд перед отключением")
                     }
                 }
             }
@@ -314,6 +315,9 @@ class MonitorService : Service() {
     }
 
     private fun updateNotification(title: String, message: String) {
+        if (title == lastNotificationTitle && message == lastNotificationMessage) return
+        lastNotificationTitle = title
+        lastNotificationMessage = message
         getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, buildNotification(title, message))
     }
 
