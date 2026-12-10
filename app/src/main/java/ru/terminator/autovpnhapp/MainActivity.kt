@@ -7,6 +7,8 @@ import android.app.AppOpsManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.res.ColorStateList
+import android.widget.CheckedTextView
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
@@ -26,6 +28,7 @@ import java.util.Locale
 class MainActivity : Activity() {
     private lateinit var status: TextView
     private lateinit var count: TextView
+    private lateinit var automationIndicator: TextView
     private val requestCode = 701
     private val prefs by lazy { getSharedPreferences("autovpn_state", Context.MODE_PRIVATE) }
     private val defaults = setOf("com.openai.chatgpt", "com.google.android.youtube", "com.google.android.apps.bard", "org.telegram.messenger", "com.instagram.android")
@@ -77,7 +80,7 @@ class MainActivity : Activity() {
         textSize = 14f
         setTextColor(Color.WHITE)
         background = bg(Color.rgb(75, 85, 99), 12)
-        minWidth = dp(210)
+        minWidth = 0
         minimumHeight = dp(46)
         setPadding(dp(18), dp(8), dp(18), dp(8))
         setOnClickListener { action() }
@@ -113,7 +116,11 @@ class MainActivity : Activity() {
             dialog.listView?.apply {
                 setBackgroundColor(Color.rgb(31, 41, 55))
                 fun fixVisibleText() {
-                    for (i in 0 until childCount) (getChildAt(i) as? TextView)?.setTextColor(Color.WHITE)
+                    for (i in 0 until childCount) {
+                        val item = getChildAt(i)
+                        (item as? TextView)?.setTextColor(Color.WHITE)
+                        (item as? CheckedTextView)?.checkMarkTintList = ColorStateList.valueOf(Color.WHITE)
+                    }
                 }
                 fixVisibleText()
                 setOnScrollListener(object : android.widget.AbsListView.OnScrollListener {
@@ -181,6 +188,11 @@ class MainActivity : Activity() {
         val allowed = hasUsageAccess()
         val paused = prefs.getBoolean("automation_paused", false)
         val manual = prefs.getBoolean("manual_override", false)
+        val automationOn = allowed && !paused && !manual
+        if (::automationIndicator.isInitialized) {
+            automationIndicator.text = if (automationOn) "● АВТОМАТИКА ВКЛ" else "● АВТОМАТИКА ВЫКЛ"
+            automationIndicator.setTextColor(if (automationOn) Color.rgb(74, 222, 128) else Color.rgb(248, 113, 113))
+        }
         status.text = when {
             !allowed -> "● Требуется разрешение на статистику"
             manual -> "● Ручное управление VPN"
@@ -222,20 +234,29 @@ class MainActivity : Activity() {
             })
         }
         fun addAction(title: String, action: () -> Unit) {
-            page.addView(actionButton(title, action), LinearLayout.LayoutParams(-2, dp(48)).apply {
+            page.addView(actionButton(title, action), LinearLayout.LayoutParams(-1, dp(48)).apply {
                 gravity = Gravity.CENTER_HORIZONTAL
                 bottomMargin = dp(9)
             })
         }
 
         addSection("Управление")
+        automationIndicator = label("● АВТОМАТИКА ВЫКЛ", 13f, Color.rgb(248, 113, 113), true).apply {
+            gravity = Gravity.CENTER
+            setPadding(0, dp(2), 0, dp(10))
+        }
+        page.addView(automationIndicator, LinearLayout.LayoutParams(-1, -2))
+        addAction("Автоматический режим") {
+            val isOn = !prefs.getBoolean("automation_paused", false) && !prefs.getBoolean("manual_override", false)
+            serviceAction(if (isOn) MonitorService.ACTION_PAUSE else MonitorService.ACTION_AUTO)
+            automationIndicator.text = if (isOn) "● АВТОМАТИКА ВЫКЛ" else "● АВТОМАТИКА ВКЛ"
+            automationIndicator.setTextColor(if (isOn) Color.rgb(248, 113, 113) else Color.rgb(74, 222, 128))
+        }
         addAction("Запуск службы") {
             if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)
                 requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), requestCode)
             else startMonitoring()
         }
-        addAction("Пауза автоматики") { serviceAction(MonitorService.ACTION_PAUSE) }
-        addAction("Вернуть автоматику") { serviceAction(MonitorService.ACTION_AUTO) }
         addAction("Остановка службы") {
             stopService(Intent(this, MonitorService::class.java))
             status.text = "Служба остановлена"
@@ -244,7 +265,6 @@ class MainActivity : Activity() {
         addSection("Ручное управление VPN")
         addAction("Включить VPN вручную") { serviceAction(MonitorService.ACTION_MANUAL_CONNECT) }
         addAction("Выключить VPN вручную") { serviceAction(MonitorService.ACTION_MANUAL_DISCONNECT) }
-        addAction("Передать управление автоматике") { serviceAction(MonitorService.ACTION_AUTO) }
 
         addSection("Правила и профили")
         addAction("Целевые приложения") { showTargetPicker() }
