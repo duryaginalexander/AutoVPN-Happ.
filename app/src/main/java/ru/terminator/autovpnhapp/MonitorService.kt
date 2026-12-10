@@ -308,7 +308,6 @@ class MonitorService : Service() {
             .setContentIntent(openIntent)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
-            .setSilent(true)
             .addAction(android.R.drawable.ic_media_pause, if (paused) "Возобновить" else "Пауза", serviceAction(if (paused) ACTION_RESUME else ACTION_PAUSE, 2))
             .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Остановить", serviceAction(ACTION_STOP, 3))
         return builder.build()
